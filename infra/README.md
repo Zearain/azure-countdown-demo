@@ -63,7 +63,23 @@ Prerequisites: Azure CLI, PowerShell 7, an existing `az login`, permission to cr
        -WhatIf
    ```
 
-   Optional parameters: `-Branch` (default `main`) and `-AppDisplayName` (default `github-<repo>-deploy`). The script creates the resource group if missing, registers the needed resource providers (`Microsoft.App`, `Microsoft.OperationalInsights`; a subscription-level action the deploy identity cannot do itself), the Entra app registration and service principal, a federated credential with subject `repo:<owner>/<repo>:ref:refs/heads/<Branch>`, and the `Contributor` role assignment on the resource group. It is safe to re-run. It never calls `gh`. See [Cost](#cost) for the optional `-BudgetEmail`.
+   Optional parameters: `-Branch` (default `main`), `-AppDisplayName` (default `github-<repo>-deploy`) and `-SubjectPrefix` (see below). The script creates the resource group if missing, registers the needed resource providers (`Microsoft.App`, `Microsoft.OperationalInsights`; a subscription-level action the deploy identity cannot do itself), the Entra app registration and service principal, a federated credential (`github-<branch>`) with subject `<prefix>:ref:refs/heads/<Branch>`, and the `Contributor` role assignment on the resource group. The prefix is `repo:<owner>/<repo>` unless you pass `-SubjectPrefix`. It is safe to re-run: if the credential exists with a different subject, it is updated in place (never duplicated). It never calls `gh`. See [Cost](#cost) for the optional `-BudgetEmail`.
+
+   **Immutable subject claim (`-SubjectPrefix`).** GitHub repositories can use an immutable OIDC subject claim (the default for newer repos), where the token subject contains numeric IDs instead of the plain `owner/repo` name. Check with:
+
+   ```powershell
+   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq '{use_immutable_subject, sub_claim_prefix}'
+   ```
+
+   If `use_immutable_subject` is `true`, pass the prefix to the script (the script does not call `gh` itself):
+
+   ```powershell
+   $prefix = gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+   pwsh infra/bootstrap/setup-github-oidc.ps1 ... -SubjectPrefix $prefix
+   # prefix looks like: repo:<owner>@<owner-id>/<repo>@<repo-id>
+   ```
+
+   **Troubleshooting `AADSTS700213` / "No matching federated identity record found".** `azure/login` failed because the subject in GitHub's token does not match the federated credential's subject, typically because the credential uses `repo:<owner>/<repo>` but the repo issues an immutable subject. Re-run the bootstrap with `-SubjectPrefix` as above; the existing credential is updated in place. The error message shows the subject GitHub sent, which you can compare with the credential.
 
 2. Set the four repository **variables** (not secrets; they are identifiers) that the script prints, along with ready-made `gh variable set` commands:
 
