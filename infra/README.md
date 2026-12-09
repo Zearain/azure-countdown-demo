@@ -9,6 +9,7 @@ infra/
   bicepconfig.json
   modules/                    one module per resource
   bootstrap/setup-github-oidc.ps1   one-time, idempotent OIDC setup
+  bootstrap/budget.bicep            optional monthly budget (via -BudgetEmail)
 ```
 
 ## What gets deployed
@@ -17,15 +18,13 @@ All resources go into one resource group, in the region of that group (`location
 
 | Resource | Name | Notes |
 | --- | --- | --- |
-| Log Analytics workspace | `log-countdownwidget` | `PerGB2018`, 30 days retention |
+| Log Analytics workspace | `log-countdownwidget` | `PerGB2018`, 30 days retention, daily ingestion cap `logDailyQuotaGb` (default 0.1 GB/day) |
 | Container Apps environment | `cae-countdownwidget` | Consumption workload profile, logs go to the workspace |
-| Container Registry | `cr<uniqueString(resourceGroup().id)>` | `Basic`, `adminUserEnabled: false` |
-| User-assigned managed identity | `id-countdownwidget` | Has `AcrPull` on the registry (role assignment in `modules/identity.bicep`) |
-| Container App | `ca-countdownwidget` | External HTTPS ingress, target port 8080, 0.25 vCPU / 0.5 Gi, scale 0 to `maxReplicas` (default 3) on 50 concurrent HTTP requests |
+| Container App | `ca-countdownwidget` | External HTTPS ingress, target port 8080, 0.25 vCPU / 0.5 Gi, scale 0 to `maxReplicas` (default 1) on 50 concurrent HTTP requests |
 
-Outputs: `containerAppName`, `containerAppFqdn`, `registryName`, `registryLoginServer`.
+Outputs: `containerAppName`, `containerAppFqdn`.
 
-The Container App depends on the `AcrPull` role assignment (via `acrPullAssignmentId`), so the first image pull does not race the role.
+There is no container registry: the image is `ghcr.io/<owner>/<repo>`, pushed by the deploy workflow with `GITHUB_TOKEN` and pulled anonymously by the Container App (the package must be public, see below).
 
 ## How it fits together
 
@@ -34,25 +33,24 @@ GitHub Actions (deploy.yml)
    |  azure/login, OIDC federated credential (no secret)
    v
 Entra app registration / service principal
-   |  Contributor + RBAC Administrator (AcrPull only) on the resource group
+   |  Contributor on the resource group
    v
 +------------------------- Resource group -------------------------+
 |                                                                  |
-|  docker push (SHA tag)         pull via user-assigned identity   |
-|  ------------------>  ACR  <------------------------  Container |
-|                        ^   (AcrPull, no admin user)     App     |
-|                        |                                  |      |
-|                  id-countdownwidget  <--- assigned to ----+      |
-|                                                           |      |
-|  Log Analytics  <---- logs ---- Container Apps env <------+      |
+|  Container Apps env  --->  Container App  ---  anonymous pull    |
+|        |                                       from ghcr.io      |
+|        v                                                         |
+|  Log Analytics (daily cap)                                       |
 +------------------------------------------------------------------+
                                                   |
                                        https://<fqdn>  (port 8080 in the container)
+
+GitHub Actions --- docker push (SHA tag, GITHUB_TOKEN) ---> ghcr.io/<owner>/<repo>
 ```
 
 ## First-time setup
 
-Prerequisites: Azure CLI, PowerShell 7, an existing `az login`, permission to create app registrations in Entra, and Owner or User Access Administrator on the target scope.
+Prerequisites: Azure CLI, PowerShell 7, an existing `az login`, permission to create app registrations in Entra, and Owner or User Access Administrator on the target scope (to assign `Contributor`).
 
 1. Bootstrap OIDC. Preview first with `-WhatIf`, then run it for real:
 
@@ -65,7 +63,7 @@ Prerequisites: Azure CLI, PowerShell 7, an existing `az login`, permission to cr
        -WhatIf
    ```
 
-   Optional parameters: `-Branch` (default `main`) and `-AppDisplayName` (default `github-<repo>-deploy`). The script creates the resource group if missing, registers the needed resource providers (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.OperationalInsights`, `Microsoft.ManagedIdentity`; a subscription-level action the deploy identity cannot do itself), the Entra app registration and service principal, a federated credential with subject `repo:<owner>/<repo>:ref:refs/heads/<Branch>`, and the two role assignments below. It is safe to re-run. It never calls `gh`.
+   Optional parameters: `-Branch` (default `main`) and `-AppDisplayName` (default `github-<repo>-deploy`). The script creates the resource group if missing, registers the needed resource providers (`Microsoft.App`, `Microsoft.OperationalInsights`; a subscription-level action the deploy identity cannot do itself), the Entra app registration and service principal, a federated credential with subject `repo:<owner>/<repo>:ref:refs/heads/<Branch>`, and the `Contributor` role assignment on the resource group. It is safe to re-run. It never calls `gh`. See [Cost](#cost) for the optional `-BudgetEmail`.
 
 2. Set the four repository **variables** (not secrets; they are identifiers) that the script prints, along with ready-made `gh variable set` commands:
 
@@ -74,13 +72,25 @@ Prerequisites: Azure CLI, PowerShell 7, an existing `az login`, permission to cr
    - `AZURE_SUBSCRIPTION_ID`
    - `AZURE_RESOURCE_GROUP`
 
-3. Push to `main`, or run the **Deploy** workflow manually (`workflow_dispatch`).
+3. Push to `main`, or run the **Deploy** workflow manually (`workflow_dispatch`). The first run pushes the image to GHCR and then fails at the anonymous-pull check until you do step 4.
 
-The deploy workflow does the following: read the live image from the Container App (if it exists), deploy `infra/main.bicepparam` to the resource group, `docker build` and push `<registry>/countdownwidget:<commit sha>` to ACR, `az containerapp update --image` to that tag, then smoke test `https://<fqdn>/`. Runs are serialised (`concurrency: deploy`, no cancellation).
+4. Make the package public (below), then re-run the workflow.
+
+The deploy workflow does the following: read the live image from the Container App (if it exists), deploy `infra/main.bicepparam` to the resource group, `docker build` and push `ghcr.io/<owner>/<repo>:<commit sha>` with `GITHUB_TOKEN`, check the image can be pulled anonymously, `az containerapp update --image` to that tag, then smoke test `https://<fqdn>/`. Runs are serialised (`concurrency: deploy`, no cancellation).
+
+## Make the package public (one-time)
+
+New GHCR packages are private by default, and the Container App pulls without credentials. After the first push:
+
+1. Open `https://github.com/users/<owner>/packages/container/<repo>/settings` (for an organisation: `https://github.com/orgs/<org>/packages/container/<repo>/settings`).
+2. Under **Danger Zone**, **Change package visibility**, choose **Public**.
+3. Re-run the **Deploy** workflow.
+
+Until then the anonymous-pull check in `deploy.yml` fails with these instructions. You only do this once; later pushes keep the visibility.
 
 ## Placeholder image and `CONTAINER_IMAGE`
 
-The registry is empty when the infrastructure is first created, and the Container App needs some image to start. So `containerImage` defaults to a public placeholder, `mcr.microsoft.com/dotnet/samples:aspnetapp`, which listens on 8080.
+No image has been pushed when the infrastructure is first created, and the Container App needs some image to start. So `containerImage` defaults to a public placeholder, `mcr.microsoft.com/dotnet/samples:aspnetapp`, which listens on 8080.
 
 `main.bicepparam` reads the image from the environment:
 
@@ -97,12 +107,26 @@ Running `az deployment group create` by hand without `CONTAINER_IMAGE` set will 
 
 ## Permissions model
 
-The bootstrap script assigns two roles to the service principal, both at resource group scope only:
+The bootstrap script assigns one role to the service principal, at resource group scope only:
 
 - **Contributor**: creates and updates the resources.
-- **Role Based Access Control Administrator**, with an ABAC condition: it may add or delete only role assignments for the `AcrPull` role (`7f951dda-4ed3-4680-a7ca-43fe172d538d`) and only for principals of type `ServicePrincipal` (managed identities). That is exactly what the Bicep deployment needs (`AcrPull` for `id-countdownwidget`) and nothing more, so the pipeline cannot grant itself Owner.
 
-There are no client secrets anywhere (GitHub exchanges its OIDC token for an Azure token), and the ACR admin user is disabled (anonymous pull is not available on the Basic SKU and is off by default). The app pulls images through the managed identity. The workflow needs `permissions: id-token: write, contents: read`.
+Nothing else is needed: the Bicep creates no role assignments. There are no client secrets anywhere (GitHub exchanges its OIDC token for an Azure token), no registry credentials (the workflow pushes to GHCR with the built-in `GITHUB_TOKEN`, and the app pulls a public package anonymously). The workflow needs `permissions: id-token: write, contents: read, packages: write`.
+
+## Cost
+
+The target is about 0 per month.
+
+- **Free:** Container Apps on the Consumption plan scale to zero and a small app stays within the monthly free grant of vCPU-seconds, GiB-seconds and requests. GHCR storage and bandwidth for a public package is free. There is no registry to pay for. Log Analytics includes a free monthly ingestion allowance.
+- **Could cost:** running replicas beyond the free grant (a busy site), Log Analytics ingestion beyond the free allowance, and traffic egress at volume.
+- **Guard rails:** `maxReplicas` defaults to 1, so scale-out cannot multiply the bill, and `logDailyQuotaGb` (default 0.1 GB/day) caps Log Analytics ingestion.
+- **Budget (optional):** pass `-BudgetEmail` (and optionally `-BudgetAmount`, default 5) to the bootstrap script to deploy `bootstrap/budget.bicep`, a monthly budget named `budget-<resource group>` with email alerts at 80% actual and 100% forecast spend:
+
+  ```powershell
+  pwsh infra/bootstrap/setup-github-oidc.ps1 ... -BudgetEmail you@example.com -BudgetAmount 5
+  ```
+
+  If the budget already exists it is skipped, so re-running is safe. A budget only alerts, it does not stop spending. If the offer does not support budgets, the script prints a warning and carries on.
 
 ## Validate locally
 
@@ -125,4 +149,4 @@ Everything the Bicep creates lives in the resource group, so deleting it removes
 az group delete --name <rg> --yes
 ```
 
-The Entra app registration and its federated credential are created by the bootstrap script outside the resource group; remove them separately (for example `az ad app delete --id <AZURE_CLIENT_ID>`) if you no longer need them.
+The GHCR package lives with the repository, not the resource group; delete it in the GitHub package settings if wanted. The budget (if created) is inside the resource group and goes with it. The Entra app registration and its federated credential are created by the bootstrap script outside the resource group; remove them separately (for example `az ad app delete --id <AZURE_CLIENT_ID>`) if you no longer need them.

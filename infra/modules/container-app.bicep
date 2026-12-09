@@ -10,12 +10,6 @@ param tags object = {}
 @description('Resource ID of the Container Apps environment.')
 param environmentId string
 
-@description('Resource ID of the user-assigned managed identity used to pull images.')
-param identityId string
-
-@description('Login server of the container registry.')
-param registryLoginServer string
-
 @description('Full image reference to run.')
 param containerImage string
 
@@ -23,29 +17,13 @@ param containerImage string
 @minValue(1)
 param maxReplicas int
 
-@description('Resource ID of the AcrPull role assignment. Not used in the body: passing the module output makes this app wait for the role, so the first image pull succeeds.')
-#disable-next-line no-unused-params
-param acrPullAssignmentId string
-
 resource app 'Microsoft.App/containerApps@2025-07-01' = {
   name: name
   location: location
   tags: tags
-  identity: {
-    type: 'UserAssigned'
-    userAssignedIdentities: {
-      '${identityId}': {}
-    }
-  }
   properties: {
     managedEnvironmentId: environmentId
     configuration: {
-      registries: [
-        {
-          server: registryLoginServer
-          identity: identityId
-        }
-      ]
       ingress: {
         external: true
         targetPort: 8080

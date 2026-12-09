@@ -1,0 +1,188 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  PLACEHOLDER_IMAGE: mcr.microsoft.com/dotnet/samples:aspnetapp
+
+jobs:
+  deploy:
+    name: Deploy to Azure Container Apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      APP: ca-countdownwidget
+      IMAGE_TAG: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install containerapp CLI extension
+        run: az extension add --name containerapp --upgrade --only-show-errors
+
+      - name: Read current container image
+        id: current
+        shell: bash
+        run: |
+          set -euo pipefail
+          err="$(mktemp)"
+          set +e
+          current="$(az containerapp show -g "$RG" -n "$APP" \
+            --query "properties.template.containers[0].image" -o tsv 2>"$err")"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            if grep -qiE "not found|not be found|does not exist|NotFound" "$err"; then
+              # First run: the app does not exist yet.
+              current=""
+            else
+              cat "$err" >&2
+              exit "$rc"
+            fi
+          fi
+          echo "image=$current" >> "$GITHUB_OUTPUT"
+          echo "Current image: ${current:-<none, first deployment>}"
+
+      - name: Deploy Bicep
+        id: deploy
+        shell: bash
+        env:
+          CURRENT_IMAGE: ${{ steps.current.outputs.image }}
+        run: |
+          set -euo pipefail
+          # Keep the live image on re-runs so Bicep never reverts the app to the placeholder.
+          CONTAINER_IMAGE="${CURRENT_IMAGE:-$PLACEHOLDER_IMAGE}"
+          export CONTAINER_IMAGE
+          outputs="$(az deployment group create \
+            --resource-group "$RG" \
+            --name "deploy-$RUN_ID" \
+            --parameters infra/main.bicepparam \
+            --query properties.outputs -o json)"
+          {
+            echo "containerAppName=$(jq -r '.containerAppName.value' <<<"$outputs")"
+            echo "containerAppFqdn=$(jq -r '.containerAppFqdn.value' <<<"$outputs")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push image
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # ghcr.io requires a lower-case repository path.
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$IMAGE_TAG"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Check the image can be pulled anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Container App pulls without credentials, so the package must be public. Check
+          # before `az containerapp update`, so a private package leaves the old revision serving.
+          REPO_LC="${GITHUB_REPOSITORY,,}"
+          PACKAGE_NAME="${REPO_LC#*/}"
+          accept="application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+          ok=false
+          # A private package may refuse to issue a token (4xx) or refuse the manifest.
+          if token="$(curl -fsS "https://ghcr.io/token?scope=repository:${REPO_LC}:pull" | jq -r '.token // empty')" \
+            && [ -n "$token" ] \
+            && curl -fsSI \
+              -H "Authorization: Bearer $token" \
+              -H "Accept: $accept" \
+              "https://ghcr.io/v2/${REPO_LC}/manifests/${IMAGE_TAG}"; then
+            ok=true
+          fi
+          if [ "$ok" != true ]; then
+            echo "::error::The package is private. Open https://github.com/users/${GITHUB_REPOSITORY_OWNER}/packages/container/${PACKAGE_NAME}/settings, set visibility to Public, then re-run this workflow."
+            exit 1
+          fi
+          echo "Anonymous pull of $IMAGE works."
+
+      - name: Update container app
+        shell: bash
+        env:
+          APP_NAME: ${{ steps.deploy.outputs.containerAppName }}
+        run: |
+          set -euo pipefail
+          az containerapp update \
+            --resource-group "$RG" \
+            --name "$APP_NAME" \
+            --image "$IMAGE"
+
+          # `update` returns once ARM accepts the change; the old revision keeps serving until the
+          # new one is ready. Wait for it, so a failed image pull (e.g. the image cannot be pulled)
+          # fails the run instead of leaving the previous revision up behind a green check.
+          for _ in $(seq 1 40); do
+            # JSON + jq (not tsv + read): latestReadyRevisionName is null until a revision is ready,
+            # and read would merge the empty field away and shift the state into the wrong variable.
+            status="$(az containerapp show \
+              --resource-group "$RG" --name "$APP_NAME" \
+              --query "[properties.latestRevisionName, properties.latestReadyRevisionName, properties.provisioningState]" \
+              -o json)"
+            latest="$(jq -r '.[0] // ""' <<<"$status")"
+            ready="$(jq -r '.[1] // ""' <<<"$status")"
+            state="$(jq -r '.[2] // ""' <<<"$status")"
+            echo "latest=$latest ready=${ready:-<none>} state=$state"
+            if [ "$state" = "Failed" ]; then
+              echo "Container app provisioning failed" >&2
+              exit 1
+            fi
+            if [ "$state" = "Succeeded" ] && [ "$latest" = "$ready" ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for the new revision to become ready" >&2
+          exit 1
+
+      - name: Smoke test
+        shell: bash
+        env:
+          APP_FQDN: ${{ steps.deploy.outputs.containerAppFqdn }}
+        run: |
+          set -euo pipefail
+          # Check for the app's own title so the placeholder image cannot pass.
+          body="$(curl -fsS --retry 10 --retry-delay 6 --retry-all-errors "https://$APP_FQDN/")"
+          grep -q '<title>Countdown</title>' <<<"$body"
+
+      - name: Job summary
+        shell: bash
+        env:
+          APP_FQDN: ${{ steps.deploy.outputs.containerAppFqdn }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Deployed"
+            echo ""
+            echo "- URL: https://$APP_FQDN/"
+            echo "- Image tag: \`$IMAGE_TAG\`"
+            echo "- Image: \`$IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"

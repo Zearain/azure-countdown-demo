@@ -1,0 +1,15 @@
+## .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+*.log
+
+## Compiled Bicep output (az bicep build without --stdout)
+infra/**/*.json
+!infra/bicepconfig.json
+
+## Local tooling
+.claude/settings.local.json
