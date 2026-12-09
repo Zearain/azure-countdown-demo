@@ -7,22 +7,24 @@
     Prepares everything the deploy workflow needs before its first run:
       1. Selects the subscription.
       2. Creates the resource group if missing.
-      3. Registers the resource providers the Bicep needs (Microsoft.App, Microsoft.ContainerRegistry,
-         Microsoft.OperationalInsights, Microsoft.ManagedIdentity) if not yet registered. Registration is a
-         subscription-level action the deploy identity (resource group rights only) cannot perform.
+      3. Registers the resource providers the Bicep needs (Microsoft.App, Microsoft.OperationalInsights)
+         if not yet registered. Registration is a subscription-level action the deploy identity
+         (resource group rights only) cannot perform.
       4. Creates an Entra app registration and service principal if missing (looked up by display name).
       5. Adds a federated credential for the GitHub branch (subject repo:<owner/repo>:ref:refs/heads/<Branch>).
-      6. Assigns, at resource group scope, 'Contributor' and 'Role Based Access Control Administrator'.
-         The latter carries an ABAC condition so it can only add/delete AcrPull role assignments
-         (the Bicep deployment grants AcrPull to the app's managed identity).
-      7. Prints the four values to store as GitHub repository VARIABLES (not secrets) and the
+      6. Assigns 'Contributor' at resource group scope (the only role; the image lives in GHCR and is
+         pulled anonymously, so no role assignments are needed in the Bicep).
+      7. Optional (-BudgetEmail): deploys infra/bootstrap/budget.bicep, a monthly cost budget on the
+         resource group with email alerts. Skipped if the budget already exists. A failure here is
+         only a warning (some credit-based offers do not support budgets).
+      8. Prints the four values to store as GitHub repository VARIABLES (not secrets) and the
          'gh variable set' commands to copy. The script never runs gh.
 
     Safe to re-run: every resource is looked up first. Supports -WhatIf (reads still happen,
     no Azure or Entra writes are made, 'az account set' is skipped).
 
     Requires Azure CLI, an existing 'az login', and permission to create app registrations in
-    Entra plus Owner / User Access Administrator on the resource group scope.
+    Entra plus Owner / User Access Administrator on the resource group scope (to assign Contributor).
 
 .PARAMETER SubscriptionId
     Azure subscription GUID.
@@ -42,11 +44,25 @@
 .PARAMETER AppDisplayName
     Entra app registration name. Default 'github-<repo name>-deploy'.
 
+.PARAMETER BudgetEmail
+    Optional. Email address for budget alerts. When given, a monthly budget named
+    'budget-<ResourceGroup>' is created on the resource group (80% actual, 100% forecast).
+
+.PARAMETER BudgetAmount
+    Monthly budget amount in the billing currency. Default 5. Only used with -BudgetEmail.
+
 .EXAMPLE
     ./infra/bootstrap/setup-github-oidc.ps1 -SubscriptionId 00000000-0000-0000-0000-000000000000 `
         -ResourceGroup rg-countdownwidget -Location westeurope -GitHubRepo myorg/CountdownWidget -WhatIf
 
     Shows what would be created without changing anything. Remove -WhatIf to apply.
+
+.EXAMPLE
+    ./infra/bootstrap/setup-github-oidc.ps1 -SubscriptionId 00000000-0000-0000-0000-000000000000 `
+        -ResourceGroup rg-countdownwidget -Location westeurope -GitHubRepo myorg/CountdownWidget `
+        -BudgetEmail me@example.com -BudgetAmount 5
+
+    Bootstraps OIDC and also creates a 5 per month budget with email alerts.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -69,7 +85,13 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $Branch = 'main',
 
-    [string] $AppDisplayName
+    [string] $AppDisplayName,
+
+    [ValidatePattern('^[^@\s]+@[^@\s]+\.[^@\s]+$')]
+    [string] $BudgetEmail,
+
+    [ValidateRange(1, [int]::MaxValue)]
+    [int] $BudgetAmount = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,24 +101,11 @@ if (-not $AppDisplayName) {
     $AppDisplayName = 'github-{0}-deploy' -f ($GitHubRepo -split '/')[1]
 }
 
-$AcrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $Issuer        = 'https://token.actions.githubusercontent.com'
 $Audience      = 'api://AzureADTokenExchange'
 $Subject       = "repo:${GitHubRepo}:ref:refs/heads/${Branch}"
 $CredName      = 'github-' + ($Branch -replace '[^A-Za-z0-9_-]', '-')
 $Scope         = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup"
-
-# ABAC condition (single line), taken from the Microsoft Learn example "Constrain ACR management"
-# (learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples): add and
-# delete of role assignments are limited to AcrPull, and only for service-principal-type principals
-# (managed identities). It contains no double quotes. PowerShell wraps the argument in double quotes
-# because it has spaces, so cmd.exe (az.cmd) does not interpret ( ) ! & inside it.
-$Condition = "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR " +
-             "(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$AcrPullRoleId} AND " +
-             "@Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND " +
-             "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR " +
-             "(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$AcrPullRoleId} AND " +
-             "@Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
 
 function Invoke-Az {
     # Runs az, fails on non-zero exit code, returns stdout lines (stderr flows to the console).
@@ -139,7 +148,7 @@ elseif ($PSCmdlet.ShouldProcess($ResourceGroup, "Create resource group in $Locat
 }
 
 # 3. Resource providers (subscription-level; ARM cannot auto-register them for a resource-group-only identity)
-foreach ($ns in 'Microsoft.App', 'Microsoft.ContainerRegistry', 'Microsoft.OperationalInsights', 'Microsoft.ManagedIdentity') {
+foreach ($ns in 'Microsoft.App', 'Microsoft.OperationalInsights') {
     $state = (Invoke-Az @('provider','show','--subscription',$SubscriptionId,'--namespace',$ns,'--query','registrationState','-o','tsv') | Select-Object -First 1).Trim()
     if ($state -eq 'Registered') {
         Write-Host "Resource provider '$ns' is registered."
@@ -203,39 +212,61 @@ elseif ($WhatIfPreference) {
     Write-Host "WhatIf: would create federated credential '$CredName' ($Subject)."
 }
 
-# 6. Role assignments at resource group scope
-$assignments = @(
-    @{ Role = 'Contributor'; Condition = $null }
-    @{ Role = 'Role Based Access Control Administrator'; Condition = $Condition }
-)
-foreach ($a in $assignments) {
-    $existing = $null
-    if ($sp -and $rgExists) {
-        $existing = @(Invoke-AzJson @('role','assignment','list','--subscription',$SubscriptionId,'--assignee',$sp.id,'--scope',$Scope,'--role',$a.Role)) |
-            Where-Object { $_.scope -ieq $Scope } | Select-Object -First 1
-    }
-    if ($existing) {
-        Write-Host "Role '$($a.Role)' already assigned on the resource group."
-        if ($a.Condition -and $existing.condition -ne $a.Condition) {
-            Write-Warning "Existing '$($a.Role)' assignment has a different condition than expected. Review it manually: $($existing.condition)"
+# 6. Role assignment at resource group scope (Contributor only; the image is pulled anonymously from a public GHCR package)
+$role = 'Contributor'
+$existing = $null
+if ($sp -and $rgExists) {
+    $existing = @(Invoke-AzJson @('role','assignment','list','--subscription',$SubscriptionId,'--assignee',$sp.id,'--scope',$Scope,'--role',$role)) |
+        Where-Object { $_.scope -ieq $Scope } | Select-Object -First 1
+}
+if ($existing) {
+    Write-Host "Role '$role' already assigned on the resource group."
+}
+elseif ($PSCmdlet.ShouldProcess($Scope, "Assign '$role' to $AppDisplayName")) {
+    Invoke-Az @(
+        'role', 'assignment', 'create', '--subscription', $SubscriptionId,
+        '--assignee-object-id', $sp.id, '--assignee-principal-type', 'ServicePrincipal',
+        '--role', $role, '--scope', $Scope, '-o', 'none'
+    ) | Out-Null
+    Write-Host "Assigned '$role'."
+}
+
+# 7. Optional cost budget (non-fatal: some credit-based offers do not support budgets)
+if ($BudgetEmail) {
+    $budgetName = "budget-$ResourceGroup"
+    try {
+        $budgetExists = $false
+        try {
+            $budgetUrl = "https://management.azure.com$Scope/providers/Microsoft.Consumption/budgets/${budgetName}?api-version=2023-05-01"
+            Invoke-Az @('rest','--method','get','--url',$budgetUrl,'--query','name','-o','tsv') 2>$null | Out-Null
+            $budgetExists = $true
         }
-        continue
-    }
-    if ($PSCmdlet.ShouldProcess($Scope, "Assign '$($a.Role)' to $AppDisplayName")) {
-        $azArgs = @(
-            'role', 'assignment', 'create', '--subscription', $SubscriptionId,
-            '--assignee-object-id', $sp.id, '--assignee-principal-type', 'ServicePrincipal',
-            '--role', $a.Role, '--scope', $Scope
-        )
-        if ($a.Condition) {
-            $azArgs += @('--condition', $a.Condition, '--condition-version', '2.0')
+        catch {
+            # Check failed (not found, RG missing under -WhatIf, ...): treat as not existing.
         }
-        Invoke-Az ($azArgs + @('-o','none')) | Out-Null
-        Write-Host "Assigned '$($a.Role)'."
+
+        if ($budgetExists) {
+            Write-Host "Budget '$budgetName' already exists; skipping."
+        }
+        elseif ($PSCmdlet.ShouldProcess($budgetName, "Create monthly budget of $BudgetAmount")) {
+            $budgetTemplate = Join-Path $PSScriptRoot 'budget.bicep'
+            $startDate = [datetime]::UtcNow.ToString('yyyy-MM-01', [System.Globalization.CultureInfo]::InvariantCulture)
+            Invoke-Az @(
+                'deployment','group','create','--subscription',$SubscriptionId,'--resource-group',$ResourceGroup,
+                '--name',"budget-$([guid]::NewGuid().ToString('N').Substring(0, 8))",
+                '--template-file',$budgetTemplate,
+                '--parameters',"amount=$BudgetAmount","contactEmail=$BudgetEmail","startDate=$startDate",
+                '-o','none'
+            ) | Out-Null
+            Write-Host "Created budget '$budgetName' ($BudgetAmount per month, alerts at 80% actual and 100% forecast)."
+        }
+    }
+    catch {
+        Write-Warning "Could not create budget '$budgetName': $($_.Exception.Message) Continuing without a budget."
     }
 }
 
-# 7. Summary
+# 8. Summary
 $clientId = if ($app) { $app.appId } else { '<created on a real run>' }
 $values = [ordered]@{
     AZURE_CLIENT_ID       = $clientId

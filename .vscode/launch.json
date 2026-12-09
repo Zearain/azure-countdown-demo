@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CountdownWidget (https)",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/src/CountdownWidget/CountdownWidget.csproj",
+      "launchConfigurationId": "TargetFramework=net10.0|https"
+    },
+    {
+      "name": "Attach to running app (https)",
+      "type": "blazorwasm",
+      "request": "attach",
+      "url": "https://localhost:7268"
+    }
+  ]
+}
