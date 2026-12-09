@@ -1,0 +1,213 @@
+/*
+ * Theme: Material 3 inspired, colours from the non-binary flag
+ * (yellow #FCF434, white #FFFFFF, purple #9C59D1, black #2C2C2C).
+ * Components use the --md-sys-* tokens below plus the --tile-*, --flag-* and --page-gradient-* tokens.
+ */
+
+:root {
+    color-scheme: light dark;
+
+    /* Colour roles: light-dark(light, dark) */
+    --md-sys-color-primary: light-dark(#7a3fb0, #d7b8f3);
+    --md-sys-color-on-primary: light-dark(#ffffff, #3b1d5a);
+    --md-sys-color-primary-container: light-dark(#ecdcff, #55307c);
+    --md-sys-color-on-primary-container: light-dark(#2e0a52, #efdcff);
+    --md-sys-color-tertiary-container: light-dark(#fcf434, #4a4700);
+    --md-sys-color-on-tertiary-container: light-dark(#2c2c2c, #fcf434);
+    --md-sys-color-surface: light-dark(#fffbff, #1e1b21);
+    --md-sys-color-on-surface: light-dark(#1d1b20, #e6e0e9);
+    --md-sys-color-surface-container: light-dark(#f3edf7, #2b2830);
+    --md-sys-color-on-surface-variant: light-dark(#49454f, #cac4d0);
+    --md-sys-color-outline: light-dark(#79747e, #948f99);
+    --md-sys-color-error: light-dark(#ba1a1a, #ffb4ab);
+    --md-sys-color-on-error: light-dark(#ffffff, #690005);
+
+    /* Shape */
+    --md-sys-shape-corner-small: 8px;
+    --md-sys-shape-corner-medium: 12px;
+    --md-sys-shape-corner-large: 16px;
+    --md-sys-shape-corner-extra-large: 28px;
+    --md-sys-shape-corner-full: 999px;
+
+    /* Typography */
+    --md-sys-typescale-font: "Roboto Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --md-sys-typescale-display-large-size: 3.5rem;
+    --md-sys-typescale-display-large-line-height: 4rem;
+    --md-sys-typescale-display-large-weight: 400;
+    --md-sys-typescale-headline-medium-size: 1.75rem;
+    --md-sys-typescale-headline-medium-line-height: 2.25rem;
+    --md-sys-typescale-headline-medium-weight: 400;
+    --md-sys-typescale-title-large-size: 1.375rem;
+    --md-sys-typescale-title-large-line-height: 1.75rem;
+    --md-sys-typescale-title-large-weight: 400;
+    --md-sys-typescale-body-large-size: 1rem;
+    --md-sys-typescale-body-large-line-height: 1.5rem;
+    --md-sys-typescale-body-large-weight: 400;
+    --md-sys-typescale-body-medium-size: 0.875rem;
+    --md-sys-typescale-body-medium-line-height: 1.25rem;
+    --md-sys-typescale-body-medium-weight: 400;
+    --md-sys-typescale-label-large-size: 0.875rem;
+    --md-sys-typescale-label-large-line-height: 1.25rem;
+    --md-sys-typescale-label-large-weight: 500;
+
+    /* Flag stripes, used by the band in MainLayout */
+    --flag-yellow: #fcf434;
+    --flag-white: #ffffff;
+    --flag-purple: #9c59d1;
+    --flag-black: #2c2c2c;
+    --flag-band-edge: light-dark(#2c2c2c, #948f99); /* thin line under the band so the black stripe stays readable on the dark page */
+
+    /* Countdown tiles, one per flag colour */
+    --tile-yellow: #fcf434;
+    --on-tile-yellow: #2c2c2c;
+    --tile-white: #ffffff;
+    --on-tile-white: #1d1b20;
+    --tile-white-outline: light-dark(#79747e, #cac4d0);
+    /* Darkened from the flag's #9C59D1 to reach 4.5:1 contrast with white text */
+    --tile-purple: #8545bd;
+    --on-tile-purple: #ffffff;
+    --tile-black: #2c2c2c;
+    --on-tile-black: #ffffff;
+    --tile-black-outline: light-dark(#2c2c2c, #948f99);
+
+    /* Page background: purple fading into the surface */
+    --page-gradient-start: light-dark(#e3d0f5, #3b2358);
+}
+
+/* An explicit choice (data-theme, set by theme-init.js and Preferences) overrides the OS scheme */
+:root[data-theme="light"] {
+    color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    min-height: 100%;
+}
+
+body {
+    background-color: var(--md-sys-color-surface);
+    background-image: linear-gradient(180deg, var(--page-gradient-start), var(--md-sys-color-surface) 26rem);
+    background-repeat: no-repeat;
+    color: var(--md-sys-color-on-surface);
+    font-family: var(--md-sys-typescale-font);
+    font-size: var(--md-sys-typescale-body-large-size);
+    line-height: var(--md-sys-typescale-body-large-line-height);
+    font-weight: var(--md-sys-typescale-body-large-weight);
+}
+
+h1:focus {
+    outline: none;
+}
+
+:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+}
+
+a {
+    color: var(--md-sys-color-primary);
+}
+
+/* Layout shell */
+
+.flag-band {
+    display: flex;
+    flex-direction: column;
+    height: 24px;
+    border-bottom: 1px solid var(--flag-band-edge);
+}
+
+.flag-band > span {
+    flex: 1;
+}
+
+.flag-band > span:nth-child(1) { background: var(--flag-yellow); }
+.flag-band > span:nth-child(2) { background: var(--flag-white); }
+.flag-band > span:nth-child(3) { background: var(--flag-purple); }
+.flag-band > span:nth-child(4) { background: var(--flag-black); }
+
+.shell {
+    max-width: 36rem;
+    margin: 0 auto;
+    padding: 2rem 1rem;
+}
+
+/* Blazor loading and error UI */
+
+.loading-progress {
+    position: relative;
+    display: block;
+    width: 6rem;
+    height: 6rem;
+    margin: 20vh auto 1rem auto;
+}
+
+.loading-progress circle {
+    fill: none;
+    stroke: var(--md-sys-color-primary-container);
+    stroke-width: 0.5rem;
+    transform-origin: 50% 50%;
+    transform: rotate(-90deg);
+}
+
+.loading-progress circle:last-child {
+    stroke: var(--md-sys-color-primary);
+    stroke-dasharray: calc(3.141 * var(--blazor-load-percentage, 0%) * 0.8), 500%;
+    transition: stroke-dasharray 0.05s ease-in-out;
+}
+
+.loading-progress-text {
+    position: absolute;
+    text-align: center;
+    font-weight: bold;
+    inset: calc(20vh + 2.25rem) 0 auto 0.2rem;
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.loading-progress-text:after {
+    content: var(--blazor-load-percentage-text, "Loading");
+}
+
+#blazor-error-ui {
+    display: none;
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 1000;
+    padding: 0.75rem 1.25rem;
+    background: var(--md-sys-color-error);
+    color: var(--md-sys-color-on-error);
+}
+
+#blazor-error-ui a {
+    color: inherit;
+    margin-left: 0.5rem;
+}
+
+#blazor-error-ui .dismiss {
+    cursor: pointer;
+    position: absolute;
+    right: 0.75rem;
+    top: 0.5rem;
+}
+
+.blazor-error-boundary {
+    padding: 1rem;
+    border-radius: var(--md-sys-shape-corner-medium);
+    background: var(--md-sys-color-error);
+    color: var(--md-sys-color-on-error);
+}
+
+.blazor-error-boundary::after {
+    content: "An error has occurred.";
+}

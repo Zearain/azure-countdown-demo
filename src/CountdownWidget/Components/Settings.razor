@@ -1,0 +1,59 @@
+@using CountdownWidget.Services
+@inject Preferences Prefs
+@implements IDisposable
+
+<div class="settings">
+    <fieldset id="language-group">
+        <legend>@Prefs.Texts.LanguageLabel</legend>
+        <div class="segments">
+            @foreach (var (value, label, lang) in Languages)
+            {
+                <label class="segment">
+                    <input type="radio" name="language" class="segment-input" value="@(value ?? "auto")"
+                           checked="@(Prefs.LanguageChoice == value)" @onchange="() => Prefs.SetLanguageAsync(value)" />
+                    <span class="segment-label" lang="@lang">@label</span>
+                </label>
+            }
+        </div>
+    </fieldset>
+
+    <fieldset id="theme-group">
+        <legend>@Prefs.Texts.ThemeLabel</legend>
+        <div class="segments">
+            @foreach (var (value, label) in Themes)
+            {
+                <label class="segment">
+                    <input type="radio" name="theme" class="segment-input" value="@value"
+                           checked="@(Prefs.ThemeChoice == value)" @onchange="() => Prefs.SetThemeAsync(value)" />
+                    <span class="segment-label">@label</span>
+                </label>
+            }
+        </div>
+    </fieldset>
+</div>
+
+@code {
+    // Language names are shown in their own language and are not translated; the lang attribute lets screen
+    // readers pronounce them correctly. Auto is in the page language, so it gets none.
+    private IEnumerable<(string? Value, string Label, string? Lang)> Languages =>
+    [
+        (null, Prefs.Texts.LanguageAuto, null),
+        ("en-GB", "English", "en"),
+        ("nb-NO", "Norsk", "nb"),
+        ("sv-SE", "Svenska", "sv"),
+        ("pl-PL", "Polski", "pl"),
+    ];
+
+    private IEnumerable<(ThemeChoice Value, string Label)> Themes =>
+    [
+        (ThemeChoice.System, Prefs.Texts.ThemeSystem),
+        (ThemeChoice.Light, Prefs.Texts.ThemeLight),
+        (ThemeChoice.Dark, Prefs.Texts.ThemeDark),
+    ];
+
+    protected override void OnInitialized() => Prefs.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Prefs.Changed -= OnChanged;
+}

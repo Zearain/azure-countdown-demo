@@ -1,0 +1,287 @@
+﻿@page "/"
+@using System.Globalization
+@using CountdownWidget.Components
+@using CountdownWidget.Services
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@inject CountdownCalculator Calculator
+@inject TargetStore Store
+@inject TargetInput Input
+@inject TimeProvider Time
+@inject Preferences Prefs
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>@T.Heading</PageTitle>
+
+<h1>@T.Heading</h1>
+
+<div class="picker">
+    <div class="field" data-invalid="@(_invalid ? "true" : null)" @ref="_field">
+        <input id="target-input" type="text" placeholder="@Example" value="@_text" @onchange="OnTextChanged"
+               @onfocus="OnFieldFocus" @onblur="OnFieldBlur" @onclick="OpenPicker" @onkeydown="OnFieldKeyDown" @ref="_input"
+               aria-haspopup="dialog" aria-expanded="@(_pickerOpen ? "true" : "false")"
+               aria-invalid="@(_invalid ? "true" : null)" aria-describedby="@(_invalid ? "target-help" : null)" />
+        <label for="target-input">@T.TargetLabel</label>
+        <button type="button" class="icon-button" aria-label="@T.CalendarButton" @onclick="OpenPicker">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2m0 16H5V10h14zm0-12H5V6h14z" /></svg>
+        </button>
+        <DatePickerPopup Open="_pickerOpen" Value="_target" OnConfirm="SetTargetAsync" OnClose="CloseAndReturnFocusAsync" />
+    </div>
+    <p id="target-help" class="helper" aria-live="polite">@(_invalid ? string.Format(T.InvalidFormat, Example) : null)</p>
+    <div class="chips">
+        <button type="button" class="chip" @onclick="() => SetTargetAsync(Input.QuickTargets().Tomorrow)">@T.ChipTomorrow</button>
+        <button type="button" class="chip" @onclick="() => SetTargetAsync(Input.QuickTargets().NextMonday)">@T.ChipNextMonday</button>
+        <button type="button" class="chip" @onclick="() => SetTargetAsync(Input.QuickTargets().NewYear)">@T.ChipNewYear</button>
+    </div>
+</div>
+
+@if (_target is null)
+{
+    <p class="state">@T.EmptyState</p>
+}
+else
+{
+    var remaining = Calculator.Remaining(_target.Value);
+
+    <div class="tiles">
+        <div class="tile" role="group" aria-label="@T.Days">
+            <span class="tile-value">@((int)remaining.TotalDays)</span>
+            <span class="tile-label">@T.Days</span>
+        </div>
+        <div class="tile" role="group" aria-label="@T.Hours">
+            <span class="tile-value">@remaining.Hours</span>
+            <span class="tile-label">@T.Hours</span>
+        </div>
+        <div class="tile" role="group" aria-label="@T.Minutes">
+            <span class="tile-value">@remaining.Minutes</span>
+            <span class="tile-label">@T.Minutes</span>
+        </div>
+        <div class="tile" role="group" aria-label="@T.Seconds">
+            <span class="tile-value">@remaining.Seconds</span>
+            <span class="tile-label">@T.Seconds</span>
+        </div>
+    </div>
+
+}
+
+<div role="status">
+    @if (_target is not null && Calculator.Remaining(_target.Value) == TimeSpan.Zero)
+    {
+        <p class="state">@T.TimesUp</p>
+    }
+</div>
+
+@if (_target is not null)
+{
+    <p class="target-local">@LocalTarget.ToString("f", Prefs.Culture)</p>
+}
+
+<Settings />
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private PeriodicTimer? _timer;
+    private Task _tickLoop = Task.CompletedTask;
+    private DateTimeOffset? _target;
+
+    private Texts T => Prefs.Texts;
+
+    private DateTimeOffset LocalTarget => TimeZoneInfo.ConvertTime(_target!.Value, TimeZoneInfo.Local);
+
+    private ElementReference _field;
+    private ElementReference _input;
+    private DotNetObjectReference<Home>? _self;
+    private bool _pickerOpen;
+    private bool _dismissAttached;
+    private bool _suppressFocusOpen; // set when closing returns focus to the field, so that focus does not reopen the popup
+    private string _text = "";
+    private bool _invalid;
+    private CultureInfo _culture = CultureInfo.InvariantCulture; // culture the field text was last formatted with
+
+    private string Example => Input.Format(Input.QuickTargets().Tomorrow, Prefs.Culture);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _culture = Prefs.Culture;
+        Prefs.Changed += OnPreferencesChanged;
+
+        try
+        {
+            _target = await Store.LoadAsync();
+        }
+        catch (JSException)
+        {
+            _target = null; // localStorage blocked: start without a saved target
+        }
+
+        if (_target is { } loaded)
+        {
+            _text = Input.Format(loaded, Prefs.Culture);
+        }
+
+        if (_cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(1), Time);
+        _tickLoop = TickAsync(_timer, _cts.Token);
+    }
+
+    private void OnPreferencesChanged()
+    {
+        // A theme change must not wipe an input error: only a culture change reformats and clears.
+        if (!Equals(_culture, Prefs.Culture))
+        {
+            _culture = Prefs.Culture;
+            if (_target is { } target)
+            {
+                _text = Input.Format(target, _culture);
+                _invalid = false;
+            }
+            // With no saved target the field still holds the unparsed text, so keep the error: it re-renders in the new language.
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task TickAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task OnTextChanged(ChangeEventArgs e)
+    {
+        var text = e.Value?.ToString();
+        if (!Input.TryParse(text, Prefs.Culture, out var target))
+        {
+            _text = text ?? "";
+            _invalid = true; // keep the saved target as it is
+            return;
+        }
+
+        await SetTargetAsync(target);
+    }
+
+    private void OpenPicker() => _pickerOpen = true;
+
+    private void OnFieldFocus()
+    {
+        if (_suppressFocusOpen)
+        {
+            _suppressFocusOpen = false;
+            return;
+        }
+
+        _pickerOpen = true;
+    }
+
+    private void OnFieldBlur() => _suppressFocusOpen = false;
+
+    private void OnFieldKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            _pickerOpen = false;
+        }
+    }
+
+    /// <summary>Called from picker.js when the user presses outside the field and popup.</summary>
+    [JSInvokable]
+    public Task ClosePicker() => InvokeAsync(() =>
+    {
+        _pickerOpen = false;
+        StateHasChanged();
+    });
+
+    // Cancel, OK and Escape inside the popup: give focus back to the field without the focus reopening the popup.
+    private async Task CloseAndReturnFocusAsync()
+    {
+        _pickerOpen = false;
+        _suppressFocusOpen = true;
+        try
+        {
+            await _input.FocusAsync();
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            _suppressFocusOpen = false; // focus is a nicety; ignore when interop is unavailable
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_pickerOpen == _dismissAttached)
+        {
+            return;
+        }
+
+        _dismissAttached = _pickerOpen;
+        try
+        {
+            if (_pickerOpen)
+            {
+                _self ??= DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("pickerDismiss.attach", _field, _self);
+            }
+            else
+            {
+                await JS.InvokeVoidAsync("pickerDismiss.detach", _field);
+            }
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            // Outside-click dismissal is a nicety; Escape, Cancel and OK still close the popup.
+        }
+    }
+
+    private async Task SetTargetAsync(DateTimeOffset target)
+    {
+        _target = target;
+        _text = Input.Format(target, Prefs.Culture);
+        _invalid = false;
+        try
+        {
+            await Store.SaveAsync(target);
+        }
+        catch (JSException)
+        {
+            // localStorage blocked: keep the in-memory target, it just won't survive a reload.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Prefs.Changed -= OnPreferencesChanged;
+        if (_dismissAttached)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("pickerDismiss.detach", _field);
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+            {
+                // Page is going away; nothing to clean up.
+            }
+        }
+
+        _self?.Dispose();
+        await _cts.CancelAsync();
+        _timer?.Dispose();
+        await _tickLoop;
+        _cts.Dispose();
+    }
+}

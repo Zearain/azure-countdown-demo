@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CountdownWidget/CountdownWidget.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CountdownWidget.BehaviorTests/CountdownWidget.BehaviorTests.csproj" />
+    <Project Path="tests/CountdownWidget.Tests/CountdownWidget.Tests.csproj" />
+  </Folder>
+</Solution>

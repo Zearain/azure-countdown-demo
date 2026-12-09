@@ -1,0 +1,154 @@
+/* Docked M3 date picker. Positioned against the (position: relative) field wrapper of its parent. */
+.date-picker {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 10;
+    box-sizing: border-box;
+    width: min(20rem, 100%);
+    margin-top: 0.25rem;
+    padding: 0.75rem;
+    color: var(--md-sys-color-on-surface);
+    background: var(--md-sys-color-surface-container);
+    border-radius: var(--md-sys-shape-corner-large);
+    box-shadow: 0 4px 8px 3px rgb(0 0 0 / 0.15), 0 1px 3px rgb(0 0 0 / 0.3);
+    font-family: var(--md-sys-typescale-font);
+}
+
+.header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0.25rem 0.5rem;
+}
+
+.month-label {
+    font-size: var(--md-sys-typescale-label-large-size);
+    line-height: var(--md-sys-typescale-label-large-line-height);
+    font-weight: var(--md-sys-typescale-label-large-weight);
+}
+
+.nav {
+    display: inline-flex;
+    gap: 0.25rem;
+}
+
+.icon-button,
+.text-button,
+.day {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+}
+
+.icon-button {
+    width: 40px;
+    height: 40px;
+    font-size: 1.5rem;
+    line-height: 1;
+    border-radius: var(--md-sys-shape-corner-full);
+}
+
+.row {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    justify-items: center;
+}
+
+.weekday {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    font-size: var(--md-sys-typescale-body-medium-size);
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.cell {
+    display: inline-flex;
+}
+
+.day {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    font-size: var(--md-sys-typescale-body-medium-size);
+    line-height: var(--md-sys-typescale-body-medium-line-height);
+    border: 1px solid transparent;
+    border-radius: var(--md-sys-shape-corner-full);
+}
+
+.day.outside {
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.6;
+}
+
+.day.today {
+    border-color: var(--md-sys-color-outline);
+}
+
+.day[aria-selected="true"] {
+    color: var(--md-sys-color-on-primary);
+    background: var(--md-sys-color-primary);
+    border-color: var(--md-sys-color-primary);
+    opacity: 1;
+}
+
+.time-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.75rem 0 0.25rem;
+}
+
+.time-input {
+    box-sizing: border-box;
+    width: 4rem;
+    height: 3rem;
+    padding: 0 0.5rem;
+    font: inherit;
+    font-size: var(--md-sys-typescale-body-large-size);
+    text-align: center;
+    color: var(--md-sys-color-on-surface);
+    background: var(--md-sys-color-surface);
+    border: 1px solid var(--md-sys-color-outline);
+    border-radius: var(--md-sys-shape-corner-small);
+}
+
+.time-separator {
+    font-size: var(--md-sys-typescale-title-large-size);
+}
+
+.footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+}
+
+.text-button {
+    min-height: 40px;
+    padding: 0 0.75rem;
+    font-size: var(--md-sys-typescale-label-large-size);
+    font-weight: var(--md-sys-typescale-label-large-weight);
+    color: var(--md-sys-color-primary);
+    border-radius: var(--md-sys-shape-corner-full);
+}
+
+.icon-button:hover,
+.text-button:hover,
+.day:hover:not([aria-selected="true"]) {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+}
+
+.icon-button:focus-visible,
+.text-button:focus-visible,
+.day:focus-visible,
+.time-input:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+}

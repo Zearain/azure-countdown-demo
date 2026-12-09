@@ -1,0 +1,228 @@
+@using System.Globalization
+@using CountdownWidget.Services
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@inject Preferences Prefs
+@inject TargetInput Input
+@inject TimeProvider Clock
+@implements IDisposable
+
+@* Closed means nothing is rendered at all (no hidden markup): the popup re-initialises from Value every time it opens,
+   and the tests and the page never have to reason about a hidden dialog. *@
+@if (Open)
+{
+    var culture = Prefs.Culture;
+    var today = Today;
+    <div class="date-picker" role="dialog" aria-label="@Prefs.Texts.Time" @onkeydown="OnDialogKeyDown">
+        <div class="header">
+            <span class="month-label" aria-live="polite">@MonthLabel(culture)</span>
+            <span class="nav">
+                <button type="button" class="icon-button prev" aria-label="@Prefs.Texts.PreviousMonth" @onclick="() => ShiftMonth(-1)">&#8249;</button>
+                <button type="button" class="icon-button next" aria-label="@Prefs.Texts.NextMonth" @onclick="() => ShiftMonth(1)">&#8250;</button>
+            </span>
+        </div>
+
+        <div role="grid" class="grid" aria-label="@MonthLabel(culture)" @onkeydown="OnGridKeyDown">
+            <div role="row" class="row weekdays">
+                @foreach (var day in WeekdayOrder(culture))
+                {
+                    <span role="columnheader" class="weekday" aria-label="@culture.DateTimeFormat.GetDayName(day)">@culture.DateTimeFormat.ShortestDayNames[(int)day]</span>
+                }
+            </div>
+            @foreach (var week in Grid(culture).Chunk(7))
+            {
+                <div role="row" class="row">
+                    @foreach (var date in week)
+                    {
+                        var selected = date == _selected;
+                        <span role="gridcell" class="cell">
+                            <button type="button"
+                                    class="day @(date.Month != _viewMonth.Month ? "outside" : "") @(date == today ? "today" : "")"
+                                    data-date="@date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)"
+                                    aria-label="@date.ToString("D", culture)"
+                                    aria-selected="@(selected ? "true" : "false")"
+                                    aria-current="@(date == today ? "date" : null)"
+                                    tabindex="@(selected ? 0 : -1)"
+                                    @ref="_dayButtons[date]"
+                                    @onclick="() => SelectDate(date)">@date.Day</button>
+                        </span>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="time-row">
+            <input type="number" class="time-input" inputmode="numeric" min="0" max="23" aria-label="@Prefs.Texts.Hour"
+                   value="@_hour" @onchange="OnHourChanged" />
+            <span class="time-separator" aria-hidden="true">:</span>
+            <input type="number" class="time-input" inputmode="numeric" min="0" max="59" aria-label="@Prefs.Texts.Minute"
+                   value="@_minute" @onchange="OnMinuteChanged" />
+        </div>
+
+        <div class="footer">
+            <button type="button" class="text-button cancel" @onclick="CloseAsync">@Prefs.Texts.Cancel</button>
+            <button type="button" class="text-button ok" @onclick="ConfirmAsync">@Prefs.Texts.Ok</button>
+        </div>
+    </div>
+}
+
+@code {
+    // Supported range of view months: keeps MonthGrid's date arithmetic away from DateOnly's limits.
+    private static readonly DateOnly MinView = new(1, 2, 1);
+    private static readonly DateOnly MaxView = new(9998, 11, 1);
+
+    [Parameter] public bool Open { get; set; }
+
+    /// <summary>Current target (UTC). Initialises the view when the popup opens; null means today at the default time.</summary>
+    [Parameter] public DateTimeOffset? Value { get; set; }
+
+    [Parameter] public EventCallback<DateTimeOffset> OnConfirm { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool _wasOpen;
+    private DateTimeOffset? _lastValue;
+    private bool _focusPending;
+    private DateOnly _viewMonth;   // first day of the viewed month
+    private DateOnly _selected;
+    private int _hour;
+    private int _minute;
+    private readonly Dictionary<DateOnly, ElementReference> _dayButtons = [];
+
+    private DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(Clock.GetUtcNow(), TimeZoneInfo.Local).DateTime);
+
+    protected override void OnInitialized() => Prefs.Changed += OnPrefsChanged;
+
+    protected override void OnParametersSet()
+    {
+        // Initialise on open, and again when Value changes while open (the typed field moved the target);
+        // an unchanged Value (e.g. the page's 1-second tick) or a null Value leaves in-progress edits alone.
+        if (Open && (!_wasOpen || (Value is not null && Value != _lastValue)))
+        {
+            var date = Value is { } v
+                ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(v, TimeZoneInfo.Local).DateTime)
+                : Today;
+            var time = Input.DefaultTimeFor(Value);
+            _selected = date;
+            _viewMonth = ClampView(new DateOnly(date.Year, date.Month, 1));
+            _hour = time.Hour;
+            _minute = time.Minute;
+        }
+
+        _wasOpen = Open;
+        _lastValue = Value;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPending)
+        {
+            return;
+        }
+
+        _focusPending = false;
+        try
+        {
+            if (_dayButtons.TryGetValue(_selected, out var button))
+            {
+                await button.FocusAsync();
+            }
+        }
+        catch (Exception e) when (e is JSException or InvalidOperationException)
+        {
+            // Focus is a nicety; ignore when interop is unavailable.
+        }
+    }
+
+    private string MonthLabel(CultureInfo culture)
+    {
+        var label = _viewMonth.ToString("MMMM yyyy", culture);
+        return label.Length == 0 ? label : culture.TextInfo.ToUpper(label[0]) + label[1..];
+    }
+
+    private static IEnumerable<DayOfWeek> WeekdayOrder(CultureInfo culture)
+    {
+        var first = (int)culture.DateTimeFormat.FirstDayOfWeek;
+        return Enumerable.Range(0, 7).Select(i => (DayOfWeek)((first + i) % 7));
+    }
+
+    private IReadOnlyList<DateOnly> Grid(CultureInfo culture) =>
+        TargetInput.MonthGrid(_viewMonth.Year, _viewMonth.Month, culture.DateTimeFormat.FirstDayOfWeek);
+
+    private static DateOnly ClampView(DateOnly month) => month < MinView ? MinView : month > MaxView ? MaxView : month;
+
+    private void ShiftMonth(int months) => _viewMonth = ClampView(_viewMonth.AddMonths(months));
+
+    private void SelectDate(DateOnly date)
+    {
+        _selected = date;
+        _viewMonth = ClampView(new DateOnly(date.Year, date.Month, 1));
+    }
+
+    private void OnGridKeyDown(KeyboardEventArgs e)
+    {
+        var target = e.Key switch
+        {
+            "ArrowLeft" => Move(d => d.AddDays(-1)),
+            "ArrowRight" => Move(d => d.AddDays(1)),
+            "ArrowUp" => Move(d => d.AddDays(-7)),
+            "ArrowDown" => Move(d => d.AddDays(7)),
+            "PageUp" => Move(d => d.AddMonths(-1)),
+            "PageDown" => Move(d => d.AddMonths(1)),
+            _ => (DateOnly?)null,
+        };
+
+        if (target is { } date)
+        {
+            SelectDate(date);
+            _focusPending = true;
+        }
+    }
+
+    // Enter and Space activate the focused day button natively (click), so they need no handling here.
+    private DateOnly? Move(Func<DateOnly, DateOnly> step)
+    {
+        try
+        {
+            var next = step(_selected);
+            return next.Year is >= 2 and <= 9998 ? next : null;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    private async Task OnDialogKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    private void OnHourChanged(ChangeEventArgs e) => _hour = Clamp(e.Value, _hour, 23);
+
+    private void OnMinuteChanged(ChangeEventArgs e) => _minute = Clamp(e.Value, _minute, 59);
+
+    // Non-numeric input keeps the previous value; numbers are clamped into range.
+    private static int Clamp(object? raw, int fallback, int max) =>
+        int.TryParse(raw?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)
+            ? Math.Clamp(n, 0, max)
+            : fallback;
+
+    private async Task ConfirmAsync()
+    {
+        if (Input.TryCombine(_selected, new TimeOnly(_hour, _minute), out var utc))
+        {
+            await OnConfirm.InvokeAsync(utc);
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private void OnPrefsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Prefs.Changed -= OnPrefsChanged;
+}

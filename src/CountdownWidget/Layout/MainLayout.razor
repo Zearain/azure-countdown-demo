@@ -1,0 +1,10 @@
+﻿@inherits LayoutComponentBase
+
+@* The band is duplicated on purpose in wwwroot/index.html (inside #app) so it paints before Blazor boots; keep both in sync. *@
+<div class="flag-band" aria-hidden="true">
+    <span></span><span></span><span></span><span></span>
+</div>
+
+<main class="shell">
+    @Body
+</main>
