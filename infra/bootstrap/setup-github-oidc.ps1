@@ -11,7 +11,11 @@
          if not yet registered. Registration is a subscription-level action the deploy identity
          (resource group rights only) cannot perform.
       4. Creates an Entra app registration and service principal if missing (looked up by display name).
-      5. Adds a federated credential for the GitHub branch (subject repo:<owner/repo>:ref:refs/heads/<Branch>).
+      5. Adds a federated credential for the GitHub branch. The subject is
+         <prefix>:ref:refs/heads/<Branch>, where the prefix is 'repo:<owner/repo>' by default or
+         the value of -SubjectPrefix (required for repos with an immutable subject claim). If a
+         credential with the same name already exists with a different subject, issuer or
+         audience, it is updated in place, so there is never a second credential for the branch.
       6. Assigns 'Contributor' at resource group scope (the only role; the image lives in GHCR and is
          pulled anonymously, so no role assignments are needed in the Bicep).
       7. Optional (-BudgetEmail): deploys infra/bootstrap/budget.bicep, a monthly cost budget on the
@@ -41,6 +45,18 @@
 .PARAMETER Branch
     Branch allowed to deploy. Default 'main'. workflow_dispatch from this branch uses the same subject.
 
+.PARAMETER SubjectPrefix
+    Optional. The GitHub OIDC subject claim prefix of the repository, e.g.
+    'repo:Zearain@8588598/azure-countdown-demo@1489970379'. Default (empty): 'repo:<GitHubRepo>'.
+    The federated credential subject is '<prefix>:ref:refs/heads/<Branch>'.
+    Repositories with an IMMUTABLE subject claim (the default for newer repos) NEED this, otherwise
+    the token subject never matches and Azure login fails with AADSTS700213
+    ('No matching federated identity record found'). Get the value with:
+        gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+    To tell whether the repo is affected, run the same command with
+        --jq '{use_immutable_subject, sub_claim_prefix}'
+    (use_immutable_subject = true means -SubjectPrefix is required). The script itself never calls gh.
+
 .PARAMETER AppDisplayName
     Entra app registration name. Default 'github-<repo name>-deploy'.
 
@@ -63,6 +79,15 @@
         -BudgetEmail me@example.com -BudgetAmount 5
 
     Bootstraps OIDC and also creates a 5 per month budget with email alerts.
+
+.EXAMPLE
+    $prefix = gh api repos/myorg/CountdownWidget/actions/oidc/customization/sub --jq .sub_claim_prefix
+    ./infra/bootstrap/setup-github-oidc.ps1 -SubscriptionId 00000000-0000-0000-0000-000000000000 `
+        -ResourceGroup rg-countdownwidget -Location westeurope -GitHubRepo myorg/CountdownWidget `
+        -SubjectPrefix $prefix
+
+    For a repo with an immutable subject claim. Creates the federated credential with the
+    immutable subject, or repairs an existing one that still has the name-based subject.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -85,6 +110,9 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $Branch = 'main',
 
+    [ValidatePattern('^repo:[^:\s]+$')]
+    [string] $SubjectPrefix,
+
     [string] $AppDisplayName,
 
     [ValidatePattern('^[^@\s]+@[^@\s]+\.[^@\s]+$')]
@@ -103,7 +131,8 @@ if (-not $AppDisplayName) {
 
 $Issuer        = 'https://token.actions.githubusercontent.com'
 $Audience      = 'api://AzureADTokenExchange'
-$Subject       = "repo:${GitHubRepo}:ref:refs/heads/${Branch}"
+$Prefix        = if ($SubjectPrefix) { $SubjectPrefix } else { "repo:${GitHubRepo}" }
+$Subject       = "${Prefix}:ref:refs/heads/${Branch}"
 $CredName      = 'github-' + ($Branch -replace '[^A-Za-z0-9_-]', '-')
 $Scope         = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup"
 
@@ -188,24 +217,48 @@ if ($app) {
 # 5. Federated credential
 if ($app) {
     $creds = @(Invoke-AzJson @('ad','app','federated-credential','list','--id',$app.id))
-    if ($creds | Where-Object { $_.subject -eq $Subject -and $_.issuer -eq $Issuer }) {
-        Write-Host "Federated credential for subject '$Subject' exists."
+    $cred = $creds | Where-Object { $_.name -eq $CredName } | Select-Object -First 1
+    $upToDate = $cred -and $cred.subject -eq $Subject -and $cred.issuer -eq $Issuer -and
+        (@($cred.audiences).Count -eq 1 -and @($cred.audiences)[0] -eq $Audience)
+
+    if ($upToDate) {
+        Write-Host "Federated credential '$CredName' exists with subject '$Subject'."
     }
-    elseif ($PSCmdlet.ShouldProcess($Subject, "Create federated credential '$CredName'")) {
-        $paramFile = Join-Path ([System.IO.Path]::GetTempPath()) "fedcred-$([guid]::NewGuid()).json"
-        try {
-            [ordered]@{
-                name      = $CredName
-                issuer    = $Issuer
-                subject   = $Subject
-                audiences = @($Audience)
-            } | ConvertTo-Json | Set-Content -LiteralPath $paramFile -Encoding utf8NoBOM
-            Invoke-Az @('ad','app','federated-credential','create','--id',$app.id,'--parameters',"@$paramFile",'-o','none') | Out-Null
+    else {
+        if ($cred) {
+            $verb   = 'Update'
+            $action = "Update federated credential '$CredName' (subject '$($cred.subject)' -> '$Subject')"
         }
-        finally {
-            Remove-Item -LiteralPath $paramFile -Force -ErrorAction SilentlyContinue
+        else {
+            $verb   = 'Create'
+            $action = "Create federated credential '$CredName'"
         }
-        Write-Host "Created federated credential '$CredName' ($Subject)."
+        if ($PSCmdlet.ShouldProcess($Subject, $action)) {
+            $paramFile = Join-Path ([System.IO.Path]::GetTempPath()) "fedcred-$([guid]::NewGuid()).json"
+            try {
+                [ordered]@{
+                    name      = $CredName
+                    issuer    = $Issuer
+                    subject   = $Subject
+                    audiences = @($Audience)
+                } | ConvertTo-Json | Set-Content -LiteralPath $paramFile -Encoding utf8NoBOM
+                if ($cred) {
+                    Invoke-Az @('ad','app','federated-credential','update','--id',$app.id,'--federated-credential-id',$CredName,'--parameters',"@$paramFile",'-o','none') | Out-Null
+                }
+                else {
+                    Invoke-Az @('ad','app','federated-credential','create','--id',$app.id,'--parameters',"@$paramFile",'-o','none') | Out-Null
+                }
+            }
+            finally {
+                Remove-Item -LiteralPath $paramFile -Force -ErrorAction SilentlyContinue
+            }
+            if ($cred) {
+                Write-Host "Updated federated credential '$CredName': subject '$($cred.subject)' -> '$Subject'; issuer '$($cred.issuer)' -> '$Issuer'; audiences '$(@($cred.audiences) -join ',')' -> '$Audience'."
+            }
+            else {
+                Write-Host "Created federated credential '$CredName' ($Subject)."
+            }
+        }
     }
 }
 elseif ($WhatIfPreference) {
